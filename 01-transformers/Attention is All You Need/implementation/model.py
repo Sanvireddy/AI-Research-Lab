@@ -23,17 +23,17 @@ class Block(nn.Module):
     """One Transformer block: Multi-Head Attention followed by FeedForward,
     each wrapped in a residual connection with Pre-LayerNorm.    """
 
-    def __init__(self, num_heads, n_embd, block_size, dropout=0.2):
+    def __init__(self, num_heads, n_embd, block_size, dropout=0.2, causal=True):
         super().__init__()
         head_size  = n_embd // num_heads
-        self.attn  = MultiHeadAttention(num_heads, n_embd, head_size, block_size, dropout)
+        self.attn  = MultiHeadAttention(num_heads, n_embd, head_size, block_size, dropout, causal)
         self.ffwd  = FeedForward(n_embd, dropout)
         self.ln1   = nn.LayerNorm(n_embd)
         self.ln2   = nn.LayerNorm(n_embd)
 
-    def forward(self, x):
+    def forward(self, x, pad_mask=None):
         # Pre-LN: normalise → sublayer → add residual
-        x = x + self.attn(self.ln1(x))   # communication (attention)
+        x = x + self.attn(self.ln1(x), pad_mask)   # communication (attention)
         x = x + self.ffwd(self.ln2(x))   # computation   (per-token MLP)
         return x
 
@@ -99,3 +99,38 @@ class Decoder(nn.Module):
             idx_next  = torch.multinomial(probs, num_samples=1)
             idx       = torch.cat([idx, idx_next], dim=1)
         return idx
+
+
+class Encoder(nn.Module):
+    """
+    Transformer encoder: reads the whole source sentence.
+
+    Architecture:
+        token embedding + positional embedding
+        → n_layer × Block (non-causal self-attention, padding ignored)
+        → LayerNorm
+
+    Returns one vector per source token, (B, S, n_embd). There is no output head:
+    the decoder reads these vectors through cross-attention.
+    block_size is the longest sentence it accepts.
+    """
+
+    def __init__(self, vocab_size, n_embd, num_heads, n_layer, block_size, dropout=0.2):
+        super().__init__()
+        self.token_embedding    = nn.Embedding(vocab_size, n_embd)
+        self.position_embedding = nn.Embedding(block_size, n_embd)
+        self.dropout  = nn.Dropout(dropout)
+        # ModuleList rather than Sequential, because each block also takes the mask
+        self.blocks   = nn.ModuleList([
+            Block(num_heads, n_embd, block_size, dropout, causal=False) for _ in range(n_layer)
+        ])
+        self.ln_f     = nn.LayerNorm(n_embd)
+        self.apply(Decoder._init_weights)
+
+    def forward(self, idx, pad_mask=None):
+        B, S = idx.shape
+        pos = torch.arange(S, device=idx.device)
+        x = self.dropout(self.token_embedding(idx) + self.position_embedding(pos))
+        for block in self.blocks:
+            x = block(x, pad_mask)
+        return self.ln_f(x)
