@@ -1,6 +1,6 @@
 import torch
 import torch.nn as nn
-from .attention import MultiHeadAttention, FeedForward, Block
+from attention import MultiHeadAttention
 import torch.nn.functional as F
 
 class FeedForward(nn.Module):
@@ -37,9 +37,9 @@ class Block(nn.Module):
         x = x + self.ffwd(self.ln2(x))   # computation   (per-token MLP)
         return x
 
-class GPTLanguageModel(nn.Module):
+class Decoder(nn.Module):
     """
-    Character-level GPT: a causal Transformer decoder.
+    Character-level decoder-only (GPT-style) causal Transformer.
 
     Architecture:
         token embedding + positional embedding
@@ -58,6 +58,15 @@ class GPTLanguageModel(nn.Module):
         ])
         self.ln_f     = nn.LayerNorm(n_embd)          # final layer norm
         self.lm_head  = nn.Linear(n_embd, vocab_size)  # language model head
+        # Small init keeps the first logits near zero, so the starting loss is about ln(vocab_size)
+        self.apply(self._init_weights)
+
+    @staticmethod
+    def _init_weights(module):
+        if isinstance(module, (nn.Linear, nn.Embedding)):
+            nn.init.normal_(module.weight, mean=0.0, std=0.02)
+        if isinstance(module, nn.Linear) and module.bias is not None:
+            nn.init.zeros_(module.bias)
 
     def forward(self, idx, targets=None):
         B, T = idx.shape
